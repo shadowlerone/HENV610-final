@@ -1,0 +1,280 @@
+---
+title: "Exploring"
+output: html_document
+---
+
+```{r}
+housing <- read.csv("housing.csv")
+housing <- housing[housing$price >0 & housing$price < 5000,]
+housing <- housing[housing$year > 1900 & housing$year < 2050,]
+housing$start_date <- as.Date(housing$start_date)
+housing$end_date <- as.Date(housing$end_date)
+housing$created_at <- as.Date(housing$created_at)
+housing$updated_at <- as.Date(housing$updated_at)
+housing$type_of_accomodation <- as.factor(housing$type_of_accomodation)
+#housing$year <- as.factor(housing$year)
+attach(housing)
+```
+
+```{r Cleaning}
+
+```
+
+
+```{r}
+#boxplot(price ~ year)
+plot(price ~ jitter(year), xlim=c(2008,2029))
+
+```
+
+```{r}
+hist(price)
+hist(created_at, breaks="quarters", )
+```
+
+```{r}
+plot(price ~ start_date, xlim=c(as.Date("2008-01-01"),as.Date("2029-01-01")), col=type_of_accomodation)
+plot(price ~ start_date, xlim=c(as.Date("2020-01-01"),as.Date("2027-01-01")), col=type_of_accomodation, cex=.2)
+```
+
+```{r}
+boxplot(price ~ type_of_accomodation,)
+```
+
+```{r}
+first_test <- housing[housing$type_of_accomodation == "apartement" | housing$type_of_accomodation == "", ]
+
+boxplot(first_test$price ~ first_test$type_of_accomodation)
+```
+
+```{r}
+t.test(first_test$price ~ first_test$type_of_accomodation)
+```
+
+
+```{r}
+with_accomodation_data <- housing[housing$type_of_accomodation != "",]
+boxplot(with_accomodation_data$price ~ with_accomodation_data$type_of_accomodation)
+```
+
+```{r}
+anova_res <- aov(with_accomodation_data$price ~ with_accomodation_data$type_of_accomodation)
+```
+
+```{r}
+appliances <- housing[housing$appliance_selected != "",]
+```
+
+# Let's do some stats
+```{r}
+source("shared.R")
+```
+
+
+```{r}
+# base_map <- ggplot(data= montreal)
+
+ggplot(data= QRH_shape[QRH_shape$no_qr == 11,]) + geom_sf(fill="#69b3a2") +
+  geom_sf(aes(colour=price), data=housing[housing$no_qr ==11,]) +
+  theme_void()
+
+```
+
+```{r}
+# Source - https://stackoverflow.com/a/70996212
+# Posted by AndrewGB, modified by community. See post 'Timeline' for change history
+# Retrieved 2026-12-08, License - CC BY-SA 4.0
+
+aggregate(price ~ year, housing |> filter(year >= 2015), mean)
+aggregate(price ~ year, housing |> filter(year >= 2015), median)
+```
+
+
+```{r warning=FALSE}
+ggplot(data=housing, aes(x=year, y=price)) +
+  geom_jitter(fill="lightblue",shape = 21,stroke = 1) 
+
+ggplot(data=housing, aes(x=year, y=price)) +
+  geom_jitter(fill="lightblue", shape = 21) + xlim(2015, max(housing$year))
+```
+
+```{r warning=FALSE}
+ggplot(housing, aes(price,after_stat(density), fill=nom_arr)) +
+  geom_histogram()
+
+ggplot(housing, aes(log(price),after_stat(density), fill=nom_arr)) +
+  geom_histogram()
+```
+
+```{r}
+graph_data <- housing[housing$no_qr == 11,]
+ggplot(data=graph_data, aes(x=dist_rapid, y=price)) +
+  geom_point()
+ggplot(data=graph_data, aes(x=dist_metro, y=price)) +
+  geom_point()
+
+ggplot(data=graph_data, aes(x=dist_rem, y=price)) +
+  geom_point()
+
+ggplot(data=graph_data, aes(x= bus_score, group=bus_score, y=price)) +
+  geom_boxplot(outliers=F)
+
+ggplot(data=graph_data, aes(x=greenspace, y=price)) +
+  geom_point()
+```
+
+```{r fig.height=8.5, fig.width=11}
+ggplot(data=housing, aes(x=nom_qr, y=price)) +
+  geom_boxplot(aes(fill = nom_arr)) +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)) +
+  theme(legend.position="bottom")
+
+
+ggplot(data=housing, aes(x=nom_arr, y=price)) +
+  geom_boxplot(aes(fill = nom_arr), outliers=FALSE) +
+  geom_hline(yintercept = mean(housing$price),colour = "blue") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 1, hjust=1)) +
+  theme(legend.position="bottom")
+
+ggplot(data=housing, aes(x=nom_qr, y=price)) +
+  geom_boxplot(aes(fill = nom_arr), outliers=FALSE) +
+  geom_hline(yintercept = mean(housing$price),colour = "blue") +
+  theme(axis.text.x = element_text(angle = 90, vjust = 1, hjust=1)) +
+  theme(legend.position="bottom")
+
+```
+
+```{r}
+arr <- lm(price ~ dist_rapid + bus_score + GREEN_AREA + number_of_, housing)
+summary(arr)
+```
+
+```{r}
+anova(arr)
+```
+
+```{r}
+arr <- lm(price ~ 
+            dist_rapid + 
+            bus_score + 
+            GREEN_AREA + 
+            number_of_ + 
+            nom_arr + 
+            year + 
+            ANNEE_CONS, 
+          housing)
+anova(arr)
+print("==========")
+summary(arr)
+```
+
+```{r}
+library("tidyverse")
+library(nlme)
+arr.scaled <- lm(price ~ 
+            scale(dist_rapid) + 
+            scale(bus_score) + 
+            scale(GREEN_AREA) + 
+            scale(number_of_) + 
+            nom_qr + 
+            scale(year) +
+            scale(ANNEE_CONS), 
+          housing)
+anova(arr.scaled)
+print("==========")
+summary(arr.scaled)
+```
+
+```{r fig.height=11, fig.width=14}
+gglm(arr)
+```
+
+```{r fig.height=11, fig.width=14}
+arr.log <- lm(log(price) ~ 
+            scale(dist_rapid) + 
+            scale(bus_score) + 
+            scale(GREEN_AREA) + 
+            scale(number_of_) + 
+            nom_qr + 
+            scale(year) +
+            scale(ANNEE_CONS), 
+          housing)
+anova(arr.log)
+print("==========")
+summary(arr.log)
+# par(mfrow = c(2, 2))
+# plot(arr, which=c(1,2,4,5), main="First Regression")
+```
+
+```{r fig.width=15}
+gglm(arr.log, aes(colour = nom_qr)) + theme(legend.position="none")
+```
+
+```{r fig.width=15}
+ggplot(arr, aes(colour = nom_arr)) +
+  stat_scale_location()
+```
+```{r}
+price.predict <- cbind(housing, predict(arr, housing, interval = 'confidence'))
+ggplot(price.predict, aes(number_of_,price)) +
+  # geom_point() +
+  geom_line(aes(number_of_, fit)) +
+  geom_ribbon(aes(ymin=lwr,ymax=upr), alpha=0.3)
+```
+
+
+```{r}
+arr.rooms <- lm(price ~ number_of_, housing)
+gglm(arr.rooms)
+```
+
+```{r}
+ggplot(data=housing) + 
+  geom_boxplot(aes(x=has_transit, y=price))
+ggplot(data=housing) + 
+  geom_boxplot(aes(x=has_metro, y=price))
+ggplot(data=housing) + 
+  geom_boxplot(aes(x=has_rem, y=price))
+```
+```{r}
+ggplot(data=housing, aes(x=price, fill=has_transit)) + 
+  geom_density(alpha=0.6, position = 'identity') +
+  geom_vline(aes(xintercept=mean(price)))
+
+ggplot(data=housing, aes(x=price, fill=has_rem)) + 
+  geom_density(alpha=0.6, position = 'identity')+
+  geom_vline(aes(xintercept=mean(price)))
+ggplot(data=housing, aes(x=price, fill=has_metro)) + 
+  geom_density(alpha=0.6, position = 'identity') +
+  geom_vline(aes(xintercept=mean(price)))
+```
+
+
+
+
+```{r}
+shapiro.test(has_transit)
+t.test(price ~ has_transit, data=housing, alternative="l")
+t.test(price ~ has_rem,     data=housing, alternative="l")
+t.test(price ~ has_metro,   data=housing, alternative="l")
+```
+
+```{r}
+gghousing <- ggplot(data=housing, aes(y=price))
+ggqrh     <- ggplot(data=QRH_shape, aes(y=price_Mean))
+```
+
+
+```{r}
+gghousing + aes(x=bus_score) +
+  geom_boxplot(aes(group=as.factor(bus_score)), varwidth = T) +
+  geom_smooth()
+```
+
+
+```{r}
+ggqrh + aes(x=avFamInc) +
+  geom_point()
+```
+
+

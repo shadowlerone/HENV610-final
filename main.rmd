@@ -1,0 +1,810 @@
+---
+title: "Exploratory Analysis of Factors Influencing Rent in Montreal"
+author: "Andrae Lerone Lewis"
+date: "2026-12-18"
+output:
+  pdf_document: 
+    fig_caption: true
+    number_sections: true
+    highlight: pygments
+    fig_height: 4
+  word_document: default
+  html_document:
+    fig_caption: true
+    number_sections: true
+    theme: journal
+indent: true
+header-includes: 
+  - \usepackage{siunitx}
+  - \usepackage{setspace}
+bibliography: [packages.bib, bib.bib]
+nocite: |
+  @*
+
+abstract: |
+  The cost of living crisis is hitting renters in Montreal particularly hard.
+  This research explored how, rather, this project explored how,
+  explored the various factors that influenced rent using a mix of ANOVAs and linear models.
+  This project found that accessibility to public transportation was a major contributor to rent increases,
+  as well as the average income in an area.
+  However, the price of rent was also found to be negatively correlated with the proportion of people in core housing need,
+  indicating that increases in rent may push more people into core housing need.
+---
+
+```{r setup, echo = F}
+knitr::opts_chunk$set(
+	echo = F,
+	warning = FALSE,
+	messages = F,
+	message=F
+)
+```
+
+```{r message=FALSE, warning=FALSE, include=FALSE}
+source("shared.R")
+```
+
+```{r, include=FALSE}
+knitr::write_bib(file = 'packages.bib')
+```
+
+```{r message=FALSE, warning=FALSE, include=FALSE}
+base_plot <- ggplot(data=housing)
+
+montreal <- base_plot +
+  geom_sf(data=QRH_shape, aes(fill=in.montreal))
+```
+
+
+# Introduction
+
+The cost of living in Montreal has the subject of intense political debate.
+An important element of this cost of living crisis has been rent.
+I have two goals to this project: understanding what geographic factors influence rent, and which vulnerable populations are most likely to be impacted by high rental prices in the metropolitan area.
+Understanding the geographic factors that influence rent prices helps inform policy decisions.
+New projects like the REM and the Blue line extensions could increases accessibility in those areas of the city,
+but run the risk of increasing rents for people in the neighborhoods.
+
+Public transportation is one of the key factors of accessibility in Montreal.
+Anecdotally, units closer to the Metro system have higher asking prices.
+Additionally, access to greenspace is associated with improved quality of life.
+Both of these factors are also considered desirable for new development projects
+within the city.
+
+# Data Description
+
+The data used for this analysis is a combination of Statistics Canada's 2021 Census data, Montreal Open Data, STM Data, and rent data from RentalRegistry.ca.
+I downloaded the data from Quebec and Montreal's open data portals.
+
+I downloaded the data from RentalRegistry.ca using their API.
+This original dataset had `r raw_housing.count` observations.
+Each observation is a geographic point (latitude and longitude), 
+with rent ($), number of rooms, the year of the lease, and the duration of the lease.
+
+First, I removed all rent values below zero.
+Then, I removed rents with dates before 2015 and after 2030.
+Then, I removed the bottom and top 2.5% of rents---
+\$`r LOWER_THRESHOLD` and \$`r UPPER_THRESHOLD` respectively---to account for outliers.
+Finally, points were clipped to the 
+Montreal Quartiers de référence en habitation (QRH) shapefile.
+This left $n = `r nrow(housing)`$ data point`r plural(nrow(housing), 's')`.
+
+```{r Final map of points, echo=FALSE, fig.cap="Filtered RentRegistry.ca entries in Montreal\\label{fig:overview}", message=FALSE, warning=FALSE}
+qrh_base_map +
+  geom_sf(data=QRH_shape, aes(fill=in.montreal)) + 
+  geom_sf(data= housing, aes(colour=price), size=0.5) +
+  mtl_coord_sf +
+  scale_colour_gradient(name="Price", labels=\(x){str_glue("${x}")},low = "yellow", high = "red", na.value = NA) +
+  scale_fill_discrete(labels = c("Affiliated Municipality", "Montreal"), guide= guide_legend(title="")) +
+  ggspatial::annotation_scale(
+    location = "br",
+    bar_cols = c("grey60", "white")
+  ) +
+  ggspatial::annotation_north_arrow(
+    location = "br", which_north = "true",
+    pad_x = unit(0.4, "in"), pad_y = unit(0.4, "in"),
+    style = ggspatial::north_arrow_nautical(
+      fill = c("grey40", "white"),
+      line_col = "grey20"
+    )) +
+  # labs(title="Filtered RentRegistry.ca entries in Montreal") +  
+  theme_void()
+```
+
+
+Figure \ref{fig:overview} shows the spatial distribution of rents observations, with figures \ref{fig:percap} and \ref{fig:percapmap} showing the density of observations by borough within city of Montreal.
+Most of the data points are concentrated in Le Plateau-Mont-Royal, Mercier-Hochelaga-Maisonneuve, and Rosemont-La Petite Patrie. Figure \ref{fig:pex} shows a zoomed in view of Parc-Extension, a *QRH* with a high proportion of people in core housing need.
+
+```{r Breakdown of rent observations, fig.cap="Breakdown of rent observations per 1000 people\\label{fig:percap}", fig.height=8, fig.width=10}
+ggplot(data=QRH_shape |> filter(in.montreal)) +
+  geom_col(aes(nom_arr, regCount/(Pop21/1000))) +
+  theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1)) +
+  labs(x="Borough", y="Rent Observations per 1000 persons") 
+```
+
+
+
+
+```{r fig.cap="Observations per 1000 by QRH\\label{fig:percapmap}"}
+regcountbypopmap <- qrh_base_map +
+  geom_sf(data=QRH_shape, aes(fill=regCount/(Pop21/1000))) + 
+  scale_fill_gradient(name= "Observations per 1000 people") +
+  mtl_coord_sf + theme_void()
+regcountbypopmap
+```
+
+
+```{r create park ex and ville marie maps, message=FALSE, warning=FALSE}
+px_id <- 11
+park_ex <- QRH_shape[QRH_shape$no_qr == px_id, ]
+bounding_box <- st_bbox(park_ex)
+xlimits <- c(bounding_box[["xmin"]], bounding_box[["xmax"]])
+ylimits <- c(bounding_box[["ymin"]], bounding_box[["ymax"]])
+
+
+pex_bbox <- st_transform(
+  st_as_sfc(
+    st_bbox(park_ex, crs=st_crs(park_ex))
+  ), 3857) |> st_bbox()
+
+
+pex_coord_sf <- coord_sf(
+  crs= 3857,
+  xlim = c(pex_bbox["xmin"], pex_bbox["xmax"]),
+  ylim = c(pex_bbox["ymin"], pex_bbox["ymax"]),
+  expand = FALSE
+)
+
+pex <- ggplot(data= park_ex) +
+  basemap_gglayer(pex_bbox, map_service="osm", map_type = "streets", verbose = F) +
+  scale_fill_identity() +
+  new_scale_fill() + geom_sf(fill=NA, colour="black", linewidth=1.5,alpha=1) +
+  geom_sf(aes(colour=price), data=housing[housing$no_qr ==px_id,]) +
+  pex_coord_sf+
+  scale_colour_gradient(name="Price", 
+                        labels= \(x){str_glue("${x}")},
+                        low = "yellow", high = "red", na.value = NA) +
+  ggspatial::annotation_scale(
+    location = "br",
+    bar_cols = c("grey60", "white")
+  ) +
+  ggspatial::annotation_north_arrow(
+    location = "bl", which_north = "true",
+    pad_x = unit(0.4, "in"), pad_y = unit(0.4, "in"),
+    style = ggspatial::north_arrow_nautical(
+      fill = c("grey40", "white"),
+      line_col = "grey20"
+    )) +
+  # labs(title="Filtered RentRegistry.ca entries in Montreal") +  
+  theme_void()
+```
+
+
+```{r filtered ville marie, fig.cap="Filtered RentRegistry.ca entries in Park-Extension\\label{fig:pex}"}
+pex
+```
+
+
+
+```{r rent distribution by price, fig.cap="Distribution of rent observation prices"}
+ggplot(data=housing.prefiltered, aes(x=price)) +
+  geom_histogram(binwidth = 100) +
+  geom_vline(aes(xintercept = LOWER_THRESHOLD, colour="2.5%")) +
+  geom_vline(aes(xintercept = UPPER_THRESHOLD, colour="97.5%")) +
+  scale_colour_discrete(name="Percentile") + labs(y="Count", x="Price")
+```
+
+```{r raw rent, fig.cap="Distribution of Rent Observations by year in full dataset. The bulk of the data is past 2010."}
+ggplot(data=housing.prefiltered, aes(x=year)) +
+  geom_histogram() + labs(y="Count", x="Year")
+```
+
+
+Points were grouped by Quartiers de référence en habitation (*QRH*) [@QuartiersReferenceHabitation]. 
+*QRH*s are relatively homogenous socio-economic territories within the agglomeration of Montreal.
+Grouping observations this way allows for more granular analysis than just by borough.
+This also grouped them by borough. Points not within the municipality of Montréal were assigned their municipality in lieu of Borough.
+<!-- The *QRH* dataset includes the number of housing units and the number of off market housing units. -->
+
+```{r price by qrh, fig.cap="Price by QRH within study area."}
+qrh_base_map +
+  geom_sf(aes(fill=price, colour=in.montreal), linewidth=1.25) + 
+  mtl_coord_sf +
+  scale_fill_gradient(name="Price", 
+                        labels= \(x){str_glue("${x}")},
+                        low = "yellow", high = "red", na.value = NA) +
+  scale_colour_discrete(labels = c("Affiliated Municipality", "Montreal"), guide= guide_legend(title="")) +
+  ggspatial::annotation_scale(
+    location = "br",
+    bar_cols = c("grey60", "white")
+  ) +
+  ggspatial::annotation_north_arrow(
+    location = "br", which_north = "true",
+    pad_x = unit(0.4, "in"), pad_y = unit(0.4, "in"),
+    style = ggspatial::north_arrow_nautical(
+      fill = c("grey40", "white"),
+      line_col = "grey20"
+    )) +
+  # labs(title="Filtered RentRegistry.ca entries in Montreal") +  
+  theme_void()
+```
+
+
+```{r price per borough, fig.cap="Price per Borough", fig.height=8, fig.width=10}
+ggplot(data=housing, aes(price,nom_arr)) +
+  geom_boxplot(aes(fill=in.montreal), outliers=F) +
+  geom_vline(
+    aes(xintercept = median(price), colour="Median"), 
+    linetype=2,linewidth=1.25
+  ) +
+  geom_vline(
+    aes(xintercept = mean(price), colour="Mean"),
+    linetype=2, 
+    linewidth=1.25
+  ) +
+  scale_fill_discrete(labels = c("Affiliated Municipality", "Montreal"), guide= guide_legend(title="")) +
+  guides(
+    colour=guide_legend(title="Overall Statistics"),
+  ) + 
+  labs(x = "Rent Price ($)", y="Borough/Municipality") +
+  theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1)) +
+  theme(legend.position="right")
+```
+
+<!--Transit -->
+
+I downloaded the STM transit map from the STM's API and the REM data from [].
+I filtered the STM map to only Metro stations and only primary entrances (to avoid double counting),
+then performed a spatial join in ArcGIS to obtain the closest Metro station within 1500 meters to each rent observation.
+The same operation was performed on the REM data.
+The shortest distance between the REM and Metro was calculated as the distance from rapid transit score (`dist_rapid`).
+The observations were also grouped by whether or not they had a rapid transit stop within the 1500 meter threshold (`has_rapid`).
+With the STM data, I then filtered to only the bus stops. 
+For each rent observation, I calculated a "bus score" by 
+counting the number of unique bus routes within 300 meters.
+
+```{r distribution of rapid transit distances, fig.cap="Distribution of distances to rapid transportation."}
+base <- ggplot(data=housing)
+rap <- base + geom_histogram(aes(x=dist_rapid), binwidth = 50) +
+  scale_x_continuous(labels=\(x){str_glue("{x}m")}) +
+  labs(x="Distance from rapid transit (m)", y="Count")
+rap
+```
+
+
+<!--Green space -->
+
+I downloaded the "Grands parcs, parcs d'arrondissements et espaces publics"
+(Large parc, neighbourhood parcs, and public spaces) shapefile 
+from the Montréal Données ouvertes website;
+then filtered out unvalidated (`TYPO1="En cours de validation"`) 
+and road related (`TYPO1="Espace Voirie"`) greenspace.
+Then, I performed a spatial join between the housing and greenspace datasets 
+to find how much greenspace (in $\text{km}^2$) is within 800 meters of each rent observation.
+
+Additionally, I downloaded the *Unités d'évaluation foncière* [@UnitesDevaluationFoncierea] 
+dataset from the City of Montreal's Open Data Portal. I spatial joined the dataset with the rent observations to get the building's age.
+
+```{r housing by year, fig.cap="Distribution of housing age within study area."}
+ggplot(housing) +
+  geom_density(aes(ANNEE_CONS, fill=in.montreal), alpha=0.5) +
+  scale_fill_discrete(labels = c("Affiliated Municipality", "Montreal"), guide= guide_legend(title="")) +
+  labs(y="Density", x="Year of Construction")
+```
+
+
+Census Canada's data was downloaded through the University of Toronto's CHASS portal.
+From this dataset, I took the average household income for every census tract, as well as the number of people in Core Housing Need. The Canadian Mortgage and Housing Corporation defines "Core Housing Need" as follows: 
+
+> A household is in core housing need if its housing does not meet one or more of the adequacy, suitability or affordability standards and it would have to spend 30% or more of its before-tax income to access acceptable local housing. [@HousingMarketInformation]
+
+From their website, the national rate is around 10%,
+and it is expected to increase as the cost of living rises [@UnderstandingCoreHousing].
+
+```{r Spatial distribution of core housing need, fig.cap="Percentage of people in Core Housing Need by QRH."}
+bounding_box <- st_bbox(QRH_shape)
+xlimits <- c(bounding_box[["xmin"]], bounding_box[["xmax"]])
+ylimits <- c(bounding_box[["ymin"]], bounding_box[["ymax"]])
+qrh_base_map +
+  geom_sf(aes(fill=InCoreNeed/TCoreHNeed*100)) +
+  mtl_coord_sf + 
+  scale_fill_gradient2(
+    name="% In Core Housing Need", 
+    labels=\(x){str_glue("{x}%")},
+    low="grey", high = "red", na.value = NA, midpoint=10) +
+  ggspatial::annotation_scale(
+    location = "br",
+    bar_cols = c("grey60", "white")
+  ) +
+  ggspatial::annotation_north_arrow(
+    location = "tl", which_north = "true",
+    pad_x = unit(0.4, "in"), pad_y = unit(0.4, "in"),
+    style = ggspatial::north_arrow_nautical(
+      fill = c("grey40", "white"),
+      line_col = "grey20"
+    )) +
+  theme_void()
+```
+Additionally, I used the number of renters in the census tract to determine a renter percentage within the tract and the *QRH*.
+I also calculated the population density of each QRH using the 2021 population
+and their calculated land areas.
+
+```{r renter percentage distribution, fig.cap="Rent percentage distribution within the study area."}
+ggplot(QRH_shape) + 
+  geom_density(aes(Renter.percentage, fill=in.montreal), alpha = 0.5, linewidth=1) +
+  scale_fill_discrete(labels = c("Affiliated Municipality", "Montreal"), guide= guide_legend(title="")) +
+  scale_x_continuous(labels=\(x){str_glue("{x}%")}) +
+  labs(y="Density", x="Percentage of Renters")
+```
+
+
+
+
+# Methods
+
+The first thing I want to determine is whether or not rent varied by municipality,
+then by borough, 
+and then by *QRH* within a borough. 
+To do this, I will do a T-test and two sets of ANOVAs.
+ANOVAs and T-tests assume that samples are independent, normally distributed, and that the variance is homogenous.
+
+The T-test will be between Montreal and affiliated municipalities (Westmount, Kirkland, Baie-D'Urfée, etc).
+The null hypothesis for the T-test is that the mean rent is the same between Montreal and non-Montreal observations;
+the alternative hypothesis is that the mean rent is not equal.
+
+The first ANOVA will be between the boroughs (and municipalities for those outside the municipalities). Then, within each borough, an ANOVA will be performed on its constituent *QRH*s.
+
+Given the size of this dataset (`r nrow(housing)`) and ANOVA's robustness to non-normality, 
+the assumption of normality could be ignored. 
+As for the homogeneity of variance, we will pretend it isn't an issue given ANOVA's (lesser) tolerance to heterogeneity at large sample sizes.
+
+Out of an abundance of caution,
+normality will be tested using Shapiro's test, 
+and the homogeneity of variance will be test using Levene's test.
+Should these assumptions fail, a Kruskal–Wallis ANOVA will be performed.
+The null hypothesis for an ANOVA (Kruskal-Wallis or otherwise) 
+is that all the group means are equal. The alternative hypothesis
+is that the group means are not equal. For all tests, unless otherwise stated,
+$\alpha = 0.05$.
+
+<!-- - ANOVA (Kruskal–Wallis ANOVA) between boroughs
+  - Hypothesis: rent varies based on boroughs.
+
+- T test on price ~ transit proximity
+  - Normality: not tested as dataset large enough to ignore it. -->
+ 
+To understand if rental units near rapid transit stations have higher rents than those further away,
+I will perform a one sided T-test.
+The assumptions for the T-test are the same as for an ANOVA.
+The null hypthesis for the T-test is that the means are equal; 
+the alternative hypothesis is that the mean of the transit group 
+is greater than the mean of the non-transit group.
+
+<!-- Finally, to understand the interactions between all these factors and their relative effects on the rents, an linear regression will be performed. -->
+<!-- The independent variables are the number of bus lines within 300 meters, -->
+<!-- the distance to rapid transit, -->
+<!-- area of green space within 800 meters, -->
+<!-- the lease's start year, -->
+<!-- and the year the building was constructed. -->
+
+
+Zooming out to neighborhood level, I will perform a multivariate linear regression
+to see if there is a relationship between socio-economic factors and the neighborhood's mean price.
+The independent variables will be 
+the percentage of renters (`Owner/TotPrivTen`), 
+population density (`Pop21/LANDAREA`), 
+transit coverage (percentage of land within 1500m of a rapid transit stop), 
+and greenspace coverage (percentage of area).
+
+<!-- TODO: Assumptions  -->
+
+Additionally, 
+to understand the relationship between socio-economic status of residents in each *QRH* 
+and the mean rent they are paying, 
+I will run a regression 
+with rent as the independent variable and percentage of core housing need as a dependent variable.
+
+
+
+<!-- - Linear regression on rental units (ANCOVA???)
+  - Variables:
+	- Distance to rapid transportation (REM, Metro) (negative correlation)
+    - number of bus lines (# within 500m) (positive correlation)
+    - Proximity to greenspace (within 20 minute walk, area) (positive correlation)
+    - Year of start of lease (positive correlation)
+    - Year of construction (positive correlation)
+
+
+- Linear regression on neighborhoods
+  - Variables
+    - Transit coverage (% of land within 500m of a transit stop)
+    - greenspace (% of area)
+    - population density -->
+
+
+
+
+# Results
+
+<!-- ## Between Montreal and affiliate municipalities -->
+
+```{r}
+mtl.variance_test <- leveneTest(price ~ in.montreal, data=housing)
+mtl.variance_test.dof <- mtl.variance_test$Df[[2]]
+mtl.variance_test.p.value <- mtl.variance_test$`Pr(>F)`[[1]]
+mtl.variance_test.f.value <- mtl.variance_test$`F value`[[1]]
+```
+
+
+The Levene test of equal variance a p-value of `r mtl.variance_test.p.value`,
+with `r mtl.variance_test.dof` degrees of freedom 
+and an F value of `r mtl.variance_test.f.value`.
+Thus, I accept the null hypothesis that the variances are equal.
+
+
+```{r tab.cap="Levene test results for price versus within the municipality of Montreal"}
+mtl.variance_test |> knitr::kable()
+```
+
+```{r}
+municipality_results <- t_test(price ~ in.montreal, data=housing, alternative="g", var.equal = T)
+```
+
+Given the size of the dataset, a test of normality isn't necessary.
+The t-test had a p-value of `r municipality_results$p`, with a t statistic of `r municipality_results$statistic`, and `r municipality_results$df` degrees of freedom.
+The p-value is less than $\alpha=0.05$, I thus reject the null hypothesis that the mean prices are equal.
+There is evidence to support than the rents within municipality of Montreal are lower than the rents in its affiliated municipalities.
+
+```{r tab.cap="t-test results for price by within Montreal"}
+
+municipality_results %>% knitr::kable()
+```
+
+```{r}
+housing.arrs <- housing[!is.na(housing$no_arr),]
+```
+
+```{r tab.cap="Levene test results for boroughs."}
+leveneTest(price ~ no_arr, housing.arrs) |> tidy() |> knitr::kable()
+```
+The p value for the levene test was less than $\alpha = 0.05$, I thus reject the null hypothesis that the variance is equal.
+
+```{r tab.cap="Table of kruskal test results for borough."}
+a <- housing.arrs|> kruskal_test(price ~ no_arr)
+a |> tidy() |> knitr::kable()
+```
+
+The ANOVA comparing boroughs had a p-value of 0, with `r a$df.residual`.
+The p-value is less than $\alpha=0.05$, thus I reject the null hypothesis and accept the alternative hypothesis that the mean rent price is different between boroughs.
+
+
+The p-value for the levene test was greater than $0.05$ in Outremont, Anjou, Saint-Laurent, Montréal-Nord, LaSalle, Ahuntsic-Cartierville, Pierrefond-Roxboro, L'Île-Bizard-Sainte-Geneviève, and Rivière-des-Prairies-Pointe-aux-Trembles.
+For those boroughs, I fail to reject the null hypothesis; the variances are likely equal.
+For the other boroughs (see table \ref{tab:results_by_borough} for full results), I reject the null hypothesis and accept the alternative hypothesis, that the variances are unequal.
+
+The Kruskal-Wallis ANOVAs had a p-value greater than $0.05$ in Montréal-Nord, Ahuntsic-Cartierville, L'Île-Bizard-Sainte-Geneviève, and Rivière-des-Prairies-Pointe-aux-Trembles.
+For those boroughs, I fail to reject the null hypothesis; there is no significant difference between the mean rents of the *QRHs* in those neighborhoods.
+The Kruskal-Wallis ANOVAs for the other boroughs had p-values less than $0.05$.
+I reject the null hypothesis and accept the alternative hypothesis for those boroughs;
+there is evidence to suggest that the mean rent within those boroughs varies based on the *QRH* (see table \ref{tab:anovas_by_borough} for ANOVA results).
+Finally, a full matrix of Tukey results are included in the appendix. 
+
+```{r results_by_borough, tab.cap="Levene test variance of QRH by borough\\label{tab:results_by_borough}"}
+variances <- tapply(
+    housing.arrs, 
+    housing$no_arr, 
+    \(x) {
+      # print(max(aggregate(price ~ no_qr, x, var)$price, na.rm=T))
+      list(leveneTest(price ~ no_qr, data=x),
+              aggregate(price ~ no_qr, x, var,na.rm = T)$price |> max(na.rm=T) /
+              aggregate(price ~ no_qr, x, var, na.rm = T)$price |> min(na.rm= T))
+      }
+  ) |>
+  lmap(\(x) {
+    name <- names(x) |> get_nom_arr()
+    x <-x[[1]]
+    significance <- x[[1]]$`Pr(>F)`[[1]] < 0.05
+    x[[1]] |> tidy() |>
+      add_column(Borough = name, .before="statistic") |>
+      add_column(significance = significance, .after="p.value") |>
+      add_column("max/min variance" = x[[2]])
+  }) |>
+    reduce(bind_rows, tidy())
+variances |>
+  knitr::kable(
+    digits=4
+  )
+```
+
+
+
+```{r anovas_by_borough, tab.cap="Anova results of QRH by borough\\label{tab:anovas_by_borough}"}
+anovas <- tapply(
+  housing.arrs, 
+  housing$no_arr,
+  \(x) {
+    x|> kruskal_test(price ~ no_qr)
+  }
+) |>
+  lmap(\(x) {
+    name <- names(x) |> get_nom_arr()
+    x[[1]] |> add_column(Borough = name, .before=".y.")
+  }) |> reduce(bind_rows, tidy())
+
+anovas |>
+  knitr::kable(
+    digits=4
+  )
+```
+
+
+<!-- ## Rent and transit accessibility -->
+
+```{r}
+transit_ttest <- t.test(price ~ has_transit, data=housing, alternative="l")
+ttt.sig <- transit_ttest$p.value <= 0.05
+```
+
+The p-value for Student's t-test on price versus transit accesibilitity had a p-value of `r transit_ttest$p.value`, with a t statistic of `r transit_ttest$statistic[["t"]]` and `r transit_ttest$parameter[["df"]]` degrees of freedom.
+The p-value is `r ifelse(ttt.sig, "below", "above")`, thus I `r ifelse(ttt.sig, "reject", "accept")` the null hypothesis.
+Thus, I accept the alternative hypothesis that units not within 1500 meters of rapid transit have a lower rent than units within 1500 meters of rapid transit. The results are in table \ref{tab:ttab} and can be seen in figure \ref{fig:tbox}.
+
+```{r t-test results, tab.cap="T-test results for price versus transit accessibility.\\label{tab:ttab}"}
+
+transit_ttest |> tidy() |> knitr::kable()
+```
+
+```{r trans t, fig.cap="Box plot of price versus transit accessibility.\\label{fig:tbox}"}
+ggplot(housing, aes(has_transit, price, fill=has_transit)) +
+  geom_boxplot(outliers = F) +
+  scale_fill_discrete(guide="none") +
+  scale_x_discrete(labels=c("No", "Yes")) +
+  scale_y_continuous(labels=\(x){str_glue("${x}")}) +
+  labs(x="Transit Accessible", y="Price")
+```
+
+
+
+
+
+
+
+<!-- ## price ~ renter percentage -->
+
+
+```{r}
+qr_res1 <- lm(price ~ Renter.percentage + PopDens + trans_cov + green_cov + in.montreal, QRH_shape)
+```
+
+The linear model taking into account socio-economic factors on the *QRH* scale had 
+a f-statistic of `r summary(qr_res1)$fstatistic[["value"]]`
+a p-value of `r glance(qr_res1)$p.value`, with `r qr_res1$df.residual` degrees of freedom.
+Of the variables tested, only `avFamInc` and `trans_cov` were significant predictors of rent prices.
+The $R^2$ for the linear regression was `r summary(qr_res1)$r.squared`. 
+See tables \ref{tab:reg11} and \ref{tab:reg12} for full results.
+
+
+
+<!-- ```{r} -->
+<!-- qr.predict <- cbind(QRH_shape[!is.na(QRH_shape$price),], predict(qr_res, interval = 'confidence')) -->
+<!-- ggplot(qr.predict, aes(trans_cov, price)) +  -->
+<!--   geom_point(aes(size = regCount, colour=in.montreal)) +  -->
+<!--   geom_line(aes(trans_cov, fit)) + -->
+<!--   geom_ribbon(aes(ymin=lwr,ymax=upr), alpha=0.3) -->
+<!-- ``` -->
+
+
+```{r initial lm, tab.cap="Results for initial linear regressions.\\label{tab:reg11}"}
+summary(qr_res1) |> tidy() |> knitr::kable()
+```
+
+
+```{r init lm 2, tab.cap="Effects for initial linear regressions.\\label{tab:reg12}"}
+anova(qr_res1) |> tidy() |> mutate(significant = p.value < 0.05) |> knitr::kable()
+```
+
+
+```{r}
+qr_res2 <- lm(price ~  trans_cov + MedHouseIn, QRH_shape)
+```
+
+
+
+
+The second linear model only took into account the significant factors of the previous regression.
+It had
+a f-statistic of `r summary(qr_res2)$fstatistic[["value"]]`
+a p-value of `r glance(qr_res2)$p.value`, with `r qr_res2$df.residual` degrees of freedom.
+The $R^2$ for the linear regression was `r summary(qr_res2)$r.squared` (compared to the previous model's `r summary(qr_res1)$r.squared`). 
+There were two high leverage points, Westmount and Hamstead.
+
+
+
+
+```{r Residual leverage qr2, fig.cap="Residual-Leverage plot for the second linear regression."}
+resid <- qr_res2$residuals
+ggplot(data=qr_res2) + 
+  stat_resid_leverage() +
+  geom_text_repel(aes(x=sur::leverage(qr_res2), y=scale(resid), label=QRH_shape[!is.na(QRH_shape$price),]$nom_qr))
+```
+
+```{r tab.cap="Result tables for second QRH regression."}
+summary(qr_res2) |> tidy() |> knitr::kable()
+anova(qr_res2) |> tidy() |> knitr::kable()
+```
+
+
+
+
+
+
+```{r}
+socio <- lm(InCoreNeed.percentage ~ price, QRH_shape, weights =  QRH_shape$regcount)
+socio.p.value <- anova(socio)$`Pr(>F)`[[1]]
+socio.f.stat <- summary(socio)$fstatistic 
+socio.adj.r.squared <- summary(socio)$adj.r.squared
+```
+
+The linear regression of percentage of people in core housing need as a function of price had a p-value of `r socio.p.value`, a F statistic of `r socio.f.stat` and a adjusted $R^2$ value of `r socio.adj.r.squared`.
+See table \ref{tab:socio} in the appendix for diagnostic plots.
+
+
+```{r tab.cap="Regression plot for price - core housing need linear regression."}
+socio |> tidy() |> knitr::kable()
+```
+
+```{r regression plot socio, fig.cap="Regression plot for price - core housing need linear regression.", fig.height=10, fig.width=8}
+socio.predict <- predict(socio, QRH_shape, interval="confidence")
+socio.predict <- cbind(socio.predict, price =QRH_shape$price, avFamInc=QRH_shape$avFamInc)
+ggplot(mapping=aes(x=price)) +
+  # geom_smooth(aes(price, InCoreNeed.percentage),socio, method="lm") +
+  geom_ribbon(aes(ymin=lwr, ymax=upr,), socio.predict, fill="grey70", alpha=.5) +
+  geom_hline(
+    aes(yintercept=10, colour="National Average", linetype="Statistic"), 
+    linewidth = 1) +
+  geom_vline(
+    aes(xintercept=mean(QRH_shape$price, na.rm = T,), 
+        colour="City Average Rent", linetype="Statistic"),
+      linewidth = 1) +
+  geom_line(aes(y=fit, colour="Predicted line",  linetype="Predicted"), socio.predict, linewidth = 1) +
+  labs(colour="Statistic", linetype="Statistic", x="Price", y="% In Core Housing Need") + 
+  new_scale_colour() +
+  geom_point(aes(y=InCoreNeed.percentage, colour=in.montreal), QRH_shape) +
+  geom_label_repel(aes(y=InCoreNeed.percentage, label=nom_qr), QRH_shape) +
+  scale_colour_discrete(labels = c("Affiliated Municipality", "Montreal"), guide= guide_legend(title="")) +
+  theme(legend.position = "bottom")
+```
+
+
+# Discussion
+
+Overall, the findings from this project are aligned with my understanding of the literature.
+There's a slightly significant relationship
+between the price of rent and 
+the proportion of people in core housing need in the neighborhood.
+This indicates that people in core housing need area already paying rents below average rents in the city.
+As the cost of living continues to increase, 
+they will find themselves in an increased state of housing precarity.
+Since they already live in areas with on average lower rent,
+as development across the island continues, they will find themselves with fewer potentially suitable options.
+Moving off island may be an option, that analysis was beyond the scope of this project.
+Of particular note is the neighborhood of Parc-Extension, which has the highest
+proportion of people in core housing need (`r QRH_shape[QRH_shape$no_qr==11,]$InCoreNeed.percentage`%).
+
+<!-- ```{r} -->
+<!-- ggplot(QRH_shape, aes(x=InCoreNeed.percentage)) + -->
+<!--   geom_density() + -->
+<!--   geom_vline(aes(xintercept=QRH_shape[QRH_shape$no_qr==11,]$InCoreNeed.percentage, colour="Parc-Ex")) -->
+<!-- ggplot(QRH_shape, aes(x=price)) + -->
+<!--   geom_density() + -->
+<!--   geom_vline(aes(xintercept=QRH_shape[QRH_shape$no_qr==11,]$price, colour="Parc-Ex")) -->
+<!-- ``` -->
+
+
+It was surprising to see that the effects of most geographic factors tested were not significant. 
+Proximity to greenspace not having a significant impact on rent prices was particularly surprising, given it's association with improved quality of life and how it is prioritized in new housing projects.
+
+Less surprising was the effect of transit accessibility on rental prices.
+There was a significant difference between the mean rent of units within 1500 meters of a rapid transit station and those outside of that range.
+Furthermore, *QRH*'s rapid transit coverage also siginficantly impacted the means rent of the neighborhood.
+As the agglomeration and the province work to increase transit coverage through the blue line extension and the REM 
+(and any other fantastical project aspiring politicians dream up in their quest for votes),
+this suggests that rents will increase accordingly.
+Measures should thus be taken to ensure that vulnerable populations are not displaced as a result of these projects.
+
+## Limitations 
+
+
+A big limitation of the project is that the data is self reported.
+This biases the sample towards people who are informed enough to report their rents.
+Geographically, this is the downtown core of the city.
+Additionally, the self reported nature of the data means its accuracy cannot be taken at face value.
+As such, the conclusions I draw should be take with a grain of salt, 
+and should highlight the need for a proper, comprehensive rent registry for the province.
+While the data included observations outside the island of Montreal (the RentRegistry.ca website also has an Ontario section), obtaining the necessary data compare in depth between municipalities was outside of the scope of this project.
+
+RentalRegistry.ca's data is poorly documented.
+While there  after filtering, a lot of points lacked data in the columns that could have led to more in depth analysis. 
+Variables like housing type and whether heat, electricity, gas or appliances were included were missing from most data points,
+making analysis of rent price patterns for various types of accommodations impossible.
+I could not analyze the effects of appliance presence on rent prices, 
+as too few data points (`r has_appliance` of the unfiltered dataset) had the relevant field populated.
+This is also the case with parking, with only `r has_parking` having the field populated.
+
+Additionally, the greenspace dataset was limited to the municipality of Montreal;
+the West Island in particular lacked coverage.
+The dataset also only counted public green space; general neighborhood greenry and private greenspace were not accounted for.
+
+The census data used is slightly out of date. 
+The 2021 census was conducted before most of the rent observations in the registry's dataset.
+This analysis should be conducted again with 2026 census data when it is released.
+
+Overall, this project highlights the need for a comprehensive rent registry within Quebec.
+
+A plan could be including using fields from tenants' leases and the data could be anonymized
+such that this kind of analysis can be done with more accurate and precise data with fields
+that are of interest to researchers on a topic.
+The rent registry is a good step towards public education.
+However, currently it's focused on, it's focused in areas that historically already have, may
+already have access to various different forms of political education, leaving those with
+those without, leaving those in the most need of this information without it because of a
+lack of point, because of a lack of data points.
+
+
+# Conclusion
+
+This project explored the various factors that influence rent within the island of Montreal. I analyzed how rent varies based on public transportation access, green space, and socioeconomic factors such as income.
+And I also analyzed the impact of rent prices on core housing need.
+Further research is required to fully understand the relationship, the potential consequences of increasing cost of living on the core housing needs in Montreal.
+And this research should be conducted in conjunction with new proposals for increasing accessibility to public transportation as the project found that there is a significant relationship between accessibility to public transportation and rent prices going up.
+This project also highlights the need for a comprehensive rent registry managed by the provincial governments or by the city or the provincial governments that allows for both tenant information,
+so that they can be more informed on rents and also for researchers to be able to do these analyses more easily.
+
+
+# References
+
+\singlespacing
+
+::: {#refs}
+:::
+
+\pagebreak
+
+
+# Appendix {-}
+
+
+## Linear regression diagnostic plots
+
+```{r, fig.cap="Diagnostic plots for first QRH regression."}
+gglm(qr_res1)
+```
+
+```{r diagnostic qr2, fig.cap="Diagnostic plots for second linear regression."}
+gglm(qr_res2)
+```
+
+```{r socio diagnostic plots, fig.cap="Diagnostic plots for price-core housing need linear regression.\\label{tab:socio}"}
+gglm(socio)
+```
+
+<!-- ## Dunn's Test results for ANOVAs on price by QRH for each borough -->
+
+<!-- ```{r eval=FALSE, include=FALSE} -->
+<!-- dunn_test_res <- tapply( -->
+<!--   housing.arrs,  -->
+<!--   housing$no_arr, -->
+<!--   \(x) { -->
+<!--     x |> as.data.frame() |> dunn_test(price ~ no_qr) -->
+<!--   } -->
+<!-- ) |> -->
+<!--   lmap(\(x) { -->
+<!--     name <- names(x) |> get_nom_arr() -->
+<!--     x[[1]] |> filter(p.adj.signif !="ns") -->
+<!--   })  -->
+<!-- dunn_test_res |> modify(\(x) {x |> knitr::kable()}) -->
+<!-- # dunn_test_res |> -->
+<!-- #   knitr::kables( -->
+<!-- #   ) -->
+<!-- ``` -->
+
